@@ -5,7 +5,8 @@ This script previously generated a funding-proposal document
 manuscript describing the VMan3 verbal-autopsy machine-learning pipeline:
 data sources, cleaning and harmonisation, feature engineering, model
 development, the dataset-identity leakage investigation and mitigation,
-the indeterminate-cause / out-of-distribution design, and results on an
+the indeterminate-cause / out-of-distribution design, the single-record
+explainer's administrative-feature suppression, and results on an
 independent hold-out set.
 
 Every pipeline/results number (row counts, feature counts, metrics,
@@ -355,8 +356,10 @@ def build(report, out_path):
         f"with multilingual sentence-embeddings of free-text narrative fields, trained on "
         f"{report['input_rows']:,} VA records pooled from three countries using the 2016 "
         f"and 2022 WHO-VA instruments. We detail the data-cleaning pipeline, rare-cause "
-        f"clustering, and a post-hoc biological-plausibility and out-of-distribution (OOD) "
-        f"abstention layer. We then describe a systematic audit for dataset-identity "
+        f"clustering, a post-hoc biological-plausibility and out-of-distribution (OOD) "
+        f"abstention layer, and a safeguard on the model's single-record explanation "
+        f"output that suppresses administrative/metadata fields found to surface as if "
+        f"they were clinical evidence. We then describe a systematic audit for dataset-identity "
         f"leakage - testing every candidate feature's normalised mutual information "
         f"against dataset-of-origin - prompted by a misclassified case traced to a feature "
         f"with no plausible clinical relationship to its predicted cause, and the pipeline "
@@ -438,7 +441,13 @@ def build(report, out_path):
         "hold-out performance. Third, we describe the model's abstention design: a genuine "
         "'indeterminate cause' class, entropy- and missingness-based out-of-distribution "
         "flagging, and a set of post-hoc biological-plausibility constraints, together with "
-        "the specific threshold values used and how they were chosen.")
+        "the specific threshold values used and how they were chosen. We also report a "
+        "related safeguard discovered during the same investigation: a specific list of "
+        "administrative/metadata feature columns, confirmed to carry real, non-trivial "
+        "importance in the trained model despite describing nothing about the decedent's "
+        "symptoms, excluded from the model's single-record explanation output so they "
+        "cannot be shown to a reviewing physician as if they were clinical evidence for a "
+        "prediction.")
 
     # ── 2. Methods ──────────────────────────────────────────────────────
     set_heading(doc, "2. Methods")
@@ -690,7 +699,7 @@ def build(report, out_path):
         "indeterminate class rather than accepted at face value. This threshold is a "
         "documented heuristic - chosen so that genuinely well-evidenced predictions, which "
         "this project's own data clear easily, are unaffected, while the specific failure "
-        "case that motivated it (a 'cluster_external_causes_of_death' prediction at 96% "
+        "case that motivated it (the same 'External Causes of Death' prediction at 98% "
         "confidence with no supporting injury evidence at all, detailed next) is caught - "
         "pending a dedicated calibration study once enough validated cluster-class "
         "predictions accumulate in routine use.")
@@ -705,12 +714,73 @@ def build(report, out_path):
         "causes for an older child or adult decedent; and - added directly in response to "
         "the case that prompted this investigation - external-cause classes (the cluster "
         "above, and the standalone 'Road traffic accident' class) unless the record's own "
-        "injury/accident gate question, or at least one specific injury-mechanism question, "
-        "is answered 'yes'. These mirror the same logical-consistency reasoning a published "
-        "VA data-quality indicator framework already applies to raw interview data [see "
-        "companion indicator study], applied here instead to the model's output.")
+        "injury/accident gate question, or at least one of sixteen specific injury-"
+        "mechanism questions, is answered 'yes'. The gate deliberately excludes several "
+        "related columns that ask for detail about an injury rather than confirming one "
+        "occurred (role in a road accident, which animal or insect, accidental-versus-"
+        "self-inflicted) - a conditional-detail answer is not, on its own, evidence the "
+        "gate condition it depends on was met. The sex/age-group fields the two rules "
+        "above prefer have an instrument-specific fallback - one 2022-instrument "
+        "deployment suffixes these calculated fields with '1' rather than using the "
+        "unsuffixed names assumed elsewhere, a silent mismatch caught and fixed after the "
+        "fact. Because which causes are standalone classes subject to these guards, versus "
+        "folded into a WHO cluster, is itself a property of each training run's own label "
+        "construction (Section 2.3) and has changed across retrains, model loading also "
+        "checks every class name against a list of age/sex-restriction keywords (e.g. "
+        "'pregnan', 'neonat', 'injur') and prints a warning if a class matching one of "
+        "them is not present in any of the three guarded lists - added after an earlier "
+        "retrain promoted 'Birth asphyxia' from a cluster to a standalone class and it "
+        "was, briefly, predicted unguarded for a 73-year-old decedent. These mirror the "
+        "same logical-consistency reasoning a published VA data-quality indicator "
+        "framework already applies to raw interview data [see companion indicator study], "
+        "applied here instead to the model's output.")
 
-    set_heading(doc, "2.8 Statistical Analysis", level=2)
+    set_heading(doc, "2.8 Single-Record Explainability: Suppressing "
+                      "Administrative Features from Contribution Displays", level=2)
+    para(doc,
+        "A separate, related failure mode surfaced not in training-time feature "
+        "selection but in the single-record SHAP contribution display reviewed by a "
+        "physician alongside a given prediction (Section 2.8, Statistical Analysis "
+        "below, describes the underlying SHAP computation): a recorded date of death "
+        "appeared as a top contributing factor pushing towards 'Diabetes mellitus' on "
+        "one record and towards 'Malaria' on another, and a civil-registration consent "
+        "question did the same for two further, unrelated predictions. Inspection "
+        "confirmed these were not display artefacts - the date-of-death field ranked "
+        "57th of 742 trained features by global importance, on par with an actual "
+        "diabetes-diagnosis question - almost certainly because, per Section 2.5, "
+        "administrative and date fields proxy for which source dataset or collection "
+        "period a record came from rather than carrying clinical signal. A fixed list "
+        "of such columns - the interviewer's own name/age/sex/ID; the date-of-birth and "
+        "date-of-death fields together with their own 'is this known?' completeness "
+        "flags, since a missingness flag carries the identical dataset-proxy risk as "
+        "the date value it accompanies; and the civil-registration consent question - "
+        "is now excluded from this display specifically, grown in two passes as "
+        "additional members were confirmed by tracing further individual "
+        "misclassifications rather than identified all at once. This is a display-time "
+        "safeguard only: it stops a suppressed feature from being shown as if it "
+        "explained a decision, but does not stop the trained model from using it, which "
+        "is why Section 2.5's feature-selection fix, not this list, is the mechanism "
+        "relied on to change what the model can learn from in the first place.")
+    doc.add_paragraph()
+    para(doc,
+        "Two independent checks are applied to each candidate structured feature before "
+        "it can appear among a record's reported top contributors: its column name must "
+        "not be on the suppressed-administrative list above, and its raw value for that "
+        "record must be informative (not missing, skipped, 'don't know', or an export "
+        "artefact such as a raw Excel error string) - a clinically relevant question "
+        "answered 'don't know' is excluded from the display for the same reason a "
+        "suppressed administrative field is, just for a different cause. The "
+        "384-dimension narrative-embedding block (Section 2.4) is exempted from both "
+        "per-feature checks and handled instead as one aggregate: its combined "
+        "contribution magnitude is compared against the record's total contribution "
+        "magnitude across all features, and if it accounts for at least 15% of that "
+        "total, one narrative line is shown, with the underlying free text if any was "
+        "recorded - and, deliberately, even if none was: a narrative embedding can "
+        "still carry a real signal when a record has no narrative text at all, simply by "
+        "representing 'no account was given', and that is reported as its own line "
+        "rather than silently dropped once the 15% threshold is met.")
+
+    set_heading(doc, "2.9 Statistical Analysis", level=2)
     para(doc,
         "Accuracy, macro- and weighted-averaged F1, and one-vs-rest macro-averaged AUROC "
         "are reported on the sealed hold-out split, overall and per cause-of-death category. "
@@ -823,7 +893,11 @@ def build(report, out_path):
         "narrative-embedding block differs meaningfully across sub-groups - e.g. neonatal "
         "and adult predictions draw on largely disjoint sets of top features - consistent "
         "with verbal-autopsy predictors genuinely differing by who died of what, rather "
-        "than the model relying on one dominant, generic signal across all causes.")
+        "than the model relying on one dominant, generic signal across all causes. At "
+        "the single-record level, applying the administrative-feature suppression and "
+        "narrative-aggregation logic described in Section 2.8 is what keeps this same "
+        "machinery from reporting an interviewer's own details or a civil-registration "
+        "question as if they were clinical evidence for an individual prediction.")
 
     set_heading(doc, "3.5 Effect of the Leakage Fix on Hold-Out Performance", level=2)
     table_caption(doc, "Table 4. Hold-out performance before and after the dataset-identity "
