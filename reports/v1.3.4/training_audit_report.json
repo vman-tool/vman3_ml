@@ -835,8 +835,8 @@
     "Tetanus": "cluster_infectious_and_parasitic_diseases",
     "Unspecified infectious disease": "cluster_infectious_and_parasitic_diseases"
   },
-  "training_seconds": 1320.2,
-  "total_run_seconds": 1343.1,
+  "training_seconds": 1331.5,
+  "total_run_seconds": 1358.0,
   "n_training_samples": 7381,
   "n_test_samples": 1846,
   "stratified_shap_figures": {

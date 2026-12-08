@@ -47,16 +47,16 @@ vman_dq ICI: 9403 rows scored, mean ICI 99.87%, rules applied: C2, C3, C4, C5
 ## Model Comparison (internal validation split)
 | Model | CV Macro-F1 | Val Accuracy | Val Macro-F1 | Fit Time (s) |
 |---|---|---|---|---|
-| XGBoost | 0.8429 | 0.868 | 0.835 | 1295.4 |
-| RandomForest | 0.675 | 0.7901 | 0.7376 | 24.8 |
+| XGBoost | 0.8429 | 0.868 | 0.835 | 1306.5 |
+| RandomForest | 0.675 | 0.7901 | 0.7376 | 24.9 |
 
 **Selected model:** XGBoost
 
 ## Timing
 | Phase | Duration |
 |---|---|
-| Hyperparameter search (model fitting only) | 22m00s |
-| Total run (data load, preprocessing, embeddings, search, eval) | 22m23s |
+| Hyperparameter search (model fitting only) | 22m11s |
+| Total run (data load, preprocessing, embeddings, search, eval) | 22m38s |
 
 ## Validation Results
 | Metric | Value |
