@@ -13,6 +13,7 @@ from .processing import (
     MATERNAL_ONLY_CAUSE_TITLES,
     NEONATE_ONLY_CAUSE_TITLES,
     MATERNAL_MAX_AGE_YEARS,
+    DEFAULT_CONFIRMATION_MAP,
 )
 
 try:
@@ -110,7 +111,10 @@ class CCVAPredictor:
         # load time, every time, specifically so it can't ship unnoticed the
         # way "Birth asphyxia" did on the first retrain that produced it as a
         # standalone class instead of a WHO cluster.
-        guarded = self._MATERNAL_ONLY_CLASSES | self._NEONATE_ONLY_CLASSES | self._EXTERNAL_CAUSE_CLASSES
+        guarded = (
+            self._MATERNAL_ONLY_CLASSES | self._NEONATE_ONLY_CLASSES
+            | self._EXTERNAL_CAUSE_CLASSES | self._INTENTIONAL_INJURY_CLASSES
+        )
         unguarded_suspects = sorted(
             c for c in self.original_classes
             if c not in guarded and any(k in c.lower() for k in self._PLAUSIBILITY_KEYWORDS)
@@ -277,6 +281,30 @@ class CCVAPredictor:
         'cluster_external_causes_of_death',
     })
 
+    # 'Assault' became a standalone class once processing.py started
+    # protecting it from rare-cause clustering (see DEFAULT_PROTECTED_CAUSES),
+    # which exposed a misclassification the loose _EXTERNAL_CAUSE_CLASSES
+    # rule above doesn't catch: that rule only requires Id10077 ("any
+    # injury/accident?") or any mechanism question, lenient enough to let a
+    # record through with no actual violence evidence. Confirmed via VA
+    # uuid:00d60eb8-...: the model gave 'Assault' 99.9% confidence on a
+    # record where Id10077 was "yes" but every single mechanism and intent
+    # question was "no" (InterVA5 called it Acute respiratory infection at
+    # 100%) - TreeSHAP showed the model's rule was essentially "an injury was
+    # confirmed and nothing more specific was recorded", a fingerprint that
+    # occurs once among the 47 genuine Assault rows checked in
+    # train16_tz.csv, versus 20 times among unrelated causes (HIV, TB,
+    # diabetes, other accidents) - a spurious generalisation from a single
+    # idiosyncratic training example, not a real signal. Same columns as
+    # DEFAULT_CONFIRMATION_MAP['Assault'] (the single canonical copy - see
+    # that dict's own docstring), reused here rather than duplicated so the
+    # two can't drift apart.
+    _INTENTIONAL_INJURY_CLASSES = frozenset({'Assault'})
+    _ASSAULT_CONFIRMATION_COLUMNS = (
+        DEFAULT_CONFIRMATION_MAP['Assault'][0]
+        if 'Assault' in DEFAULT_CONFIRMATION_MAP else ()
+    )
+
     # Id10077 is the instrument's own injury/accident gate question ("Did
     # (s)he suffer from any injury or accident that led to death?"); the
     # rest are its specific-mechanism follow-ups (road traffic/transport,
@@ -302,7 +330,8 @@ class CCVAPredictor:
     # exactly the gap that let a retrain's new "Birth asphyxia" class predict
     # for a 73-year-old unnoticed until it reached production.
     _PLAUSIBILITY_KEYWORDS = ('neonat', 'stillbirth', 'birth asphyxia', 'pregnan', 'maternal', 'obstetric', 'puerperium',
-                              'external cause', 'road traffic', 'road transport', 'injur')
+                              'external cause', 'road traffic', 'road transport', 'injur',
+                              'assault', 'homicide', 'intentional')
 
     @classmethod
     def _is_informative(cls, val) -> bool:
@@ -566,6 +595,10 @@ class CCVAPredictor:
           a maternal-cause prediction for, say, a 73-year-old is exactly as
           implausible as one for a male or a child, just gated on a
           different field (ageinyears rather than sex/ischild/isneonatal).
+          Also disqualified when Id10310 ("confirm she was NEITHER pregnant
+          NOR...") is "yes" - a direct clinical disqualifier, independent of
+          demographics, for a decedent the respondent actively confirmed was
+          not pregnant/recently pregnant.
         - Neonate/stillbirth-only causes (_NEONATE_ONLY_CLASSES) cannot be the
           cause of death for a decedent flagged as a child or an adult - they
           are only defined for a death in the first 28 days of life.
@@ -577,9 +610,18 @@ class CCVAPredictor:
           an external cause at all, regardless of how confident the model's
           raw softmax output looks - see _EXTERNAL_CAUSE_CLASSES above for
           the real misclassification this is fixing.
-        All three mirror vman_dq's ICI biological-plausibility rules (the
-        first two) or InterVA5's own reasoning (the third), applied here to
-        the model's output rather than to input data quality.
+        - 'Assault' (_INTENTIONAL_INJURY_CLASSES) additionally requires at
+          least one of its own direct confirmation questions
+          (_ASSAULT_CONFIRMATION_COLUMNS - violence/firearm/stabbed/
+          strangled/inflicted-by-someone-else) answered "yes". Id10077 alone
+          is not enough: an injury can be confirmed with no further detail
+          recorded for many causes, not just Assault - see
+          _INTENTIONAL_INJURY_CLASSES above for the real misclassification
+          this is fixing.
+        All four mirror vman_dq's ICI biological-plausibility rules (the
+        first two) or InterVA5's own reasoning (the third and fourth),
+        applied here to the model's output rather than to input data
+        quality.
 
         Silently leaves a rule's classes untouched if the demographic flag(s)
         it depends on aren't present in cleaned_df, or if none of that rule's
@@ -631,6 +673,26 @@ class CCVAPredictor:
             if age_years is not None else np.zeros(len(cleaned_df), dtype=bool)
         )
 
+        # Id10310 ("Please confirm, when she died, she was NEITHER pregnant
+        # NOR had delivered, had an abortion, or miscarried within 12 months
+        # of when she died - is that right?") is a direct clinical
+        # disqualifier, not just a demographic one - "yes" here means the
+        # respondent actively confirmed she was NOT pregnant/recently
+        # pregnant, regardless of her being an adult female of reproductive
+        # age. Confirmed via VA uuid:00ce86c9-...: the model gave 'Pregnancy
+        # & Childbirth Disorders' 96.41% confidence on a 43-year-old woman
+        # with Id10310 = "yes" (InterVA5 called it Undeterminant; the actual
+        # record shows a confirmed HIV-positive test, wasting, and IV fluid
+        # treatment - none of it maternal). Checked against training data:
+        # none of the 11 genuine maternal-cause rows in train16_tz.csv have
+        # Id10310 = "yes" (all 11 are NaN, i.e. the question was never asked
+        # for them), while "yes" appears 1175 times among non-maternal rows
+        # - as clean a disqualifying signal as a feature gets, but the loose
+        # decision boundary of the WHO-cluster "Pregnancy & Childbirth
+        # Disorders" absorbs below-min_vc specific causes (see
+        # _cluster_rare_causes) override it for this record regardless.
+        confirmed_not_pregnant = _flag('id10310')
+
         # Only applies the rule when at least one of the underlying injury
         # columns is actually present - same "leave untouched if the flags
         # this rule needs aren't in the data" behaviour as the other two
@@ -646,10 +708,28 @@ class CCVAPredictor:
         else:
             no_injury_evidence = np.zeros(len(cleaned_df), dtype=bool)
 
+        # Stricter than the general injury-evidence check above: Assault
+        # specifically needs one of its own direct confirmation questions,
+        # not just "an injury happened" (see _INTENTIONAL_INJURY_CLASSES).
+        assault_columns_present = [
+            c for c in self._ASSAULT_CONFIRMATION_COLUMNS if self._col(cleaned_df, c) is not None
+        ]
+        if assault_columns_present:
+            has_assault_evidence = np.zeros(len(cleaned_df), dtype=bool)
+            for col in assault_columns_present:
+                has_assault_evidence |= _flag(col)
+            no_assault_evidence = ~has_assault_evidence
+        else:
+            no_assault_evidence = np.zeros(len(cleaned_df), dtype=bool)
+
         rules = (
-            (self._MATERNAL_ONLY_CLASSES, is_male | is_child | is_neonate | too_old_for_maternal),
+            (
+                self._MATERNAL_ONLY_CLASSES,
+                is_male | is_child | is_neonate | too_old_for_maternal | confirmed_not_pregnant,
+            ),
             (self._NEONATE_ONLY_CLASSES, is_child | is_adult),
             (self._EXTERNAL_CAUSE_CLASSES, no_injury_evidence),
+            (self._INTENTIONAL_INJURY_CLASSES, no_assault_evidence),
         )
 
         adjusted = probs.copy()
