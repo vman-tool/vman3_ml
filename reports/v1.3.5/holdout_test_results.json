@@ -19,7 +19,7 @@
                 "learning_rate": 0.2,
                 "colsample_bytree": 0.8
             },
-            "fit_seconds": 1273.7
+            "fit_seconds": 1253.6
         },
         "RandomForest": {
             "cv_f1_macro": 0.6874,
@@ -31,7 +31,7 @@
                 "min_samples_leaf": 1,
                 "max_depth": 10
             },
-            "fit_seconds": 30.9
+            "fit_seconds": 26.4
         }
     },
     "classification_report": {
