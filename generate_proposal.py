@@ -1036,6 +1036,21 @@ def build(report, out_path):
         f"We could not fully decompose that gap in this analysis, since per-record "
         f"entropy/confidence/DK-ratio values are not currently persisted alongside stored "
         f"CCVA results; it is flagged as a priority item in Section 4.5.")
+    doc.add_paragraph()
+    para(doc,
+        "This table and the entropy-threshold figure above are a one-time empirical "
+        "check against the v1.3.4 hold-out set and model, not re-derived automatically "
+        "per retrain (see OOD_THRESHOLD_ANALYSIS in this script's own source). They "
+        "should not be read as current: checked directly against the model now "
+        "deployed (v1.3.5, Section 2.3), the calibrated entropy threshold has already "
+        "moved, from 0.452 to 0.398, a direct consequence of the class-structure change "
+        "(Assault promoted to a standalone class) rather than any change to this "
+        "threshold-sweep methodology itself. The qualitative conclusion below (Section "
+        "4.6) - that the confidence-based 'OOD Threshold' control is inert while the "
+        "non-adjustable entropy threshold does the real work - is architectural and "
+        "does not depend on which specific entropy value is currently calibrated, but "
+        "the exact figures in Table 5 would need re-running against the current "
+        "model's own hold-out predictions to be reported as current.")
 
     # ── 4. Discussion ───────────────────────────────────────────────────
     set_heading(doc, "4. Discussion")
