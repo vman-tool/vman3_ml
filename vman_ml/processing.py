@@ -64,9 +64,22 @@ def normalize_categorical_series(series: pd.Series) -> pd.Series:
 #
 # Override per-run via DataPreprocessor(protected_causes={...}) or
 # train.py's --protect-causes; this is just the default set.
+#
+# 'Assault' is protected for the same reason as Sickle cell: it carries its
+# own direct confirmation questions in the instrument (id10090/92/93/100,
+# see DEFAULT_CONFIRMATION_MAP below) and is clinically distinct from the
+# other causes a WHO-major "external causes" cluster would otherwise lump it
+# in with (road traffic accidents, falls, drowning, etc.) - it's also the
+# rarest cause in every training source checked so far (47/3601 in the 2016
+# TZ set, 1/380 in 2022 ES, 1/5474 in 2022 NG - ~0.5% combined, well under
+# the default min_vc=130), so without this it is clustered away in most
+# training configurations and the model has no standalone way to say
+# "Assault" at all, regardless of how clear-cut the confirmation questions
+# are for a given row.
 DEFAULT_PROTECTED_CAUSES = {
     'Sickle cell with crisis': 20,
     'Unknown and ill-defined cause of death': 20,
+    'Assault': 20,
 }
 
 # cause -> (confirmation question column(s), sample_weight multiplier).
@@ -76,10 +89,20 @@ DEFAULT_PROTECTED_CAUSES = {
 # and HIV/AIDS are already standalone (non-clustered) classes in the current
 # model, so this only changes how hard training penalises getting an
 # already-confirmed row wrong, not whether the class exists at all.
+#
+# Assault's columns are the injury module's direct violence/intent questions
+# - id10090 (violence: suicide/homicide/abuse), id10092 (stabbed/cut/
+# pierced), id10093 (strangled), id10100 (intentionally inflicted by someone
+# else). Deliberately excludes id10099 (self-inflicted), which would also
+# fire for 'Intentional self-harm' rows - this only ever boosts rows whose
+# label is already 'Assault' (see the `y_arr == cause` check below), but
+# keeping the column set specific to this cause avoids any confusion reading
+# it back later.
 DEFAULT_CONFIRMATION_MAP = {
     'Sickle cell with crisis':  ('id10142', 3.0),
     'Malaria':                  (('id10128', 'id10129'), 3.0),
     'HIV/AIDS related death':   ('id10127', 3.0),
+    'Assault':                  (('id10090', 'id10092', 'id10093', 'id10100'), 3.0),
 }
 
 # Cause-of-death classes that, by WHO taxonomy definition, apply only to an
