@@ -80,6 +80,14 @@ DEFAULT_PROTECTED_CAUSES = {
     'Sickle cell with crisis': 20,
     'Unknown and ill-defined cause of death': 20,
     'Assault': 20,
+    # Same rationale and evidence shape as Assault above: 54 combined
+    # examples (48/3601 TZ, 1/380 ES, 5/5474 NG) with its own direct
+    # confirmation question (id10085, "did she die of drowning?"). Without
+    # this it gets folded into cluster_external_causes_of_death, which is
+    # how VA uuid:03973adc-... (id10085=yes, id10079=no) ended up predicted
+    # as 'Road traffic accident' at 88% instead - no standalone drowning
+    # class existed for the model to say instead.
+    'Accidental drowning and submersion': 20,
 }
 
 # cause -> (confirmation question column(s), sample_weight multiplier).
@@ -103,6 +111,7 @@ DEFAULT_CONFIRMATION_MAP = {
     'Malaria':                  (('id10128', 'id10129'), 3.0),
     'HIV/AIDS related death':   ('id10127', 3.0),
     'Assault':                  (('id10090', 'id10092', 'id10093', 'id10100'), 3.0),
+    'Accidental drowning and submersion': ('id10085', 3.0),
 }
 
 # Cause-of-death classes that, by WHO taxonomy definition, apply only to an

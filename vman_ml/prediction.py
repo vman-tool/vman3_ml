@@ -5,7 +5,7 @@ import time
 import pandas as pd
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional
 from .instrument_dictionary import detect_instrument_version
 from .narrative import NarrativeEmbedder, NARRATIVE_COLS
 from .processing import (
@@ -113,7 +113,7 @@ class CCVAPredictor:
         # standalone class instead of a WHO cluster.
         guarded = (
             self._MATERNAL_ONLY_CLASSES | self._NEONATE_ONLY_CLASSES
-            | self._EXTERNAL_CAUSE_CLASSES | self._INTENTIONAL_INJURY_CLASSES
+            | self._EXTERNAL_CAUSE_CLASSES | frozenset(self._MECHANISM_SPECIFIC_CLASSES)
         )
         unguarded_suspects = sorted(
             c for c in self.original_classes
@@ -281,29 +281,43 @@ class CCVAPredictor:
         'cluster_external_causes_of_death',
     })
 
-    # 'Assault' became a standalone class once processing.py started
-    # protecting it from rare-cause clustering (see DEFAULT_PROTECTED_CAUSES),
-    # which exposed a misclassification the loose _EXTERNAL_CAUSE_CLASSES
-    # rule above doesn't catch: that rule only requires Id10077 ("any
-    # injury/accident?") or any mechanism question, lenient enough to let a
-    # record through with no actual violence evidence. Confirmed via VA
-    # uuid:00d60eb8-...: the model gave 'Assault' 99.9% confidence on a
-    # record where Id10077 was "yes" but every single mechanism and intent
-    # question was "no" (InterVA5 called it Acute respiratory infection at
-    # 100%) - TreeSHAP showed the model's rule was essentially "an injury was
-    # confirmed and nothing more specific was recorded", a fingerprint that
-    # occurs once among the 47 genuine Assault rows checked in
-    # train16_tz.csv, versus 20 times among unrelated causes (HIV, TB,
-    # diabetes, other accidents) - a spurious generalisation from a single
-    # idiosyncratic training example, not a real signal. Same columns as
-    # DEFAULT_CONFIRMATION_MAP['Assault'] (the single canonical copy - see
-    # that dict's own docstring), reused here rather than duplicated so the
-    # two can't drift apart.
-    _INTENTIONAL_INJURY_CLASSES = frozenset({'Assault'})
-    _ASSAULT_CONFIRMATION_COLUMNS = (
-        DEFAULT_CONFIRMATION_MAP['Assault'][0]
-        if 'Assault' in DEFAULT_CONFIRMATION_MAP else ()
-    )
+    # Standalone external-cause-*mechanism* classes each require their OWN
+    # direct confirming question(s), not just "some injury happened" (the
+    # looser _EXTERNAL_CAUSE_CLASSES rule above, which only requires Id10077
+    # or any mechanism question at all - lenient enough to let a record
+    # through with the wrong specific mechanism, or none). Two confirmed
+    # misclassifications of this exact shape so far:
+    #   - 'Assault' at 99.9% on VA uuid:00d60eb8-... where Id10077 was "yes"
+    #     but every single mechanism/intent question was "no" (InterVA5:
+    #     Acute respiratory infection, 100%). TreeSHAP showed the model's
+    #     rule was essentially "an injury was confirmed and nothing more
+    #     specific was recorded" - a fingerprint that occurs once among the
+    #     47 genuine Assault rows checked in train16_tz.csv, versus 20 times
+    #     among unrelated causes (HIV, TB, diabetes, other accidents).
+    #   - 'Road traffic accident' at 88.06% on VA uuid:03973adc-... where
+    #     Id10079 ("was it a road traffic accident?") is explicitly "no" and
+    #     Id10085 ("did she die of drowning?") is "yes" instead (InterVA5:
+    #     Accidental drowning and submersion, 100%). This model has no
+    #     standalone drowning class at all - it's below min_vc, folded into
+    #     cluster_external_causes_of_death - so the taxonomically correct
+    #     output here is that cluster, not a specific mechanism the record
+    #     actively denies.
+    # 'Assault' reuses DEFAULT_CONFIRMATION_MAP['Assault'] (the single
+    # canonical copy - see that dict's own docstring) rather than duplicating
+    # its columns here. Extend this dict, not a second copy of this rule, if
+    # a future retrain promotes another mechanism (e.g. Accidental drowning
+    # and submersion) to a standalone class.
+    _MECHANISM_SPECIFIC_CLASSES: Dict[str, tuple] = {
+        'Assault': (
+            DEFAULT_CONFIRMATION_MAP['Assault'][0]
+            if 'Assault' in DEFAULT_CONFIRMATION_MAP else ()
+        ),
+        'Road traffic accident': ('id10079',),
+        # Not yet a standalone class in any model trained before this fix -
+        # added here ready for when processing.py's newly-added protection
+        # (DEFAULT_PROTECTED_CAUSES) lets a retrain produce one.
+        'Accidental drowning and submersion': ('id10085',),
+    }
 
     # Id10077 is the instrument's own injury/accident gate question ("Did
     # (s)he suffer from any injury or accident that led to death?"); the
@@ -610,18 +624,15 @@ class CCVAPredictor:
           an external cause at all, regardless of how confident the model's
           raw softmax output looks - see _EXTERNAL_CAUSE_CLASSES above for
           the real misclassification this is fixing.
-        - 'Assault' (_INTENTIONAL_INJURY_CLASSES) additionally requires at
-          least one of its own direct confirmation questions
-          (_ASSAULT_CONFIRMATION_COLUMNS - violence/firearm/stabbed/
-          strangled/inflicted-by-someone-else) answered "yes". Id10077 alone
-          is not enough: an injury can be confirmed with no further detail
-          recorded for many causes, not just Assault - see
-          _INTENTIONAL_INJURY_CLASSES above for the real misclassification
-          this is fixing.
-        All four mirror vman_dq's ICI biological-plausibility rules (the
-        first two) or InterVA5's own reasoning (the third and fourth),
-        applied here to the model's output rather than to input data
-        quality.
+        - Each class in _MECHANISM_SPECIFIC_CLASSES additionally requires at
+          least one of its own direct confirming question(s) answered "yes"
+          - Id10077 (or any mechanism at all) is not specific enough: an
+          injury can be confirmed with the wrong mechanism, or no further
+          detail, recorded. See that dict's own comment for the two real
+          misclassifications this is fixing (Assault, Road traffic accident).
+        All rules mirror vman_dq's ICI biological-plausibility rules (the
+        first two) or InterVA5's own reasoning (the rest), applied here to
+        the model's output rather than to input data quality.
 
         Silently leaves a rule's classes untouched if the demographic flag(s)
         it depends on aren't present in cleaned_df, or if none of that rule's
@@ -708,19 +719,25 @@ class CCVAPredictor:
         else:
             no_injury_evidence = np.zeros(len(cleaned_df), dtype=bool)
 
-        # Stricter than the general injury-evidence check above: Assault
-        # specifically needs one of its own direct confirmation questions,
-        # not just "an injury happened" (see _INTENTIONAL_INJURY_CLASSES).
-        assault_columns_present = [
-            c for c in self._ASSAULT_CONFIRMATION_COLUMNS if self._col(cleaned_df, c) is not None
-        ]
-        if assault_columns_present:
-            has_assault_evidence = np.zeros(len(cleaned_df), dtype=bool)
-            for col in assault_columns_present:
-                has_assault_evidence |= _flag(col)
-            no_assault_evidence = ~has_assault_evidence
-        else:
-            no_assault_evidence = np.zeros(len(cleaned_df), dtype=bool)
+        # Stricter than the general injury-evidence check above: each class
+        # in _MECHANISM_SPECIFIC_CLASSES needs one of its own direct
+        # confirming question(s), not just "an injury happened" - one
+        # disallow-mask per class, each becoming its own rules entry below,
+        # since different mechanism classes must not share one combined
+        # mask (a record confirming drowning but not road traffic must
+        # disallow 'Road traffic accident' without that also depending on
+        # whether Assault's own columns happen to be answered).
+        mechanism_rules = []
+        for class_name, confirmation_columns in self._MECHANISM_SPECIFIC_CLASSES.items():
+            columns_present = [c for c in confirmation_columns if self._col(cleaned_df, c) is not None]
+            if columns_present:
+                has_evidence = np.zeros(len(cleaned_df), dtype=bool)
+                for col in columns_present:
+                    has_evidence |= _flag(col)
+                no_evidence = ~has_evidence
+            else:
+                no_evidence = np.zeros(len(cleaned_df), dtype=bool)
+            mechanism_rules.append((frozenset({class_name}), no_evidence))
 
         rules = (
             (
@@ -729,7 +746,7 @@ class CCVAPredictor:
             ),
             (self._NEONATE_ONLY_CLASSES, is_child | is_adult),
             (self._EXTERNAL_CAUSE_CLASSES, no_injury_evidence),
-            (self._INTENTIONAL_INJURY_CLASSES, no_assault_evidence),
+            *mechanism_rules,
         )
 
         adjusted = probs.copy()
