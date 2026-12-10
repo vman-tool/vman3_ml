@@ -512,6 +512,32 @@ def build(report, out_path):
         f"more than the small-sample risk justified.")
     doc.add_paragraph()
     para(doc,
+        "Following this analysis, two further causes were added to the protected-causes "
+        "mechanism, each motivated by a confirmed live misclassification rather than by "
+        "inspection alone. 'Assault' (49 combined training examples: 47 of 3,601 in the "
+        "2016 Tanzania set, 1 of 380 in 2022 Spain, 1 of 5,474 in 2022 Nigeria - under "
+        "0.5% of pooled rows) was, before protection, folded into the external-causes "
+        "cluster in most training configurations; a real VA record with a direct "
+        "confirmation of strangulation (Id10093) was consequently predicted 'Unknown and "
+        "ill-defined cause of death' by one deployed model version and 'External Causes "
+        "of Death' by another, depending only on which training run happened to produce "
+        "it, rather than on the record's own evidence. 'Accidental drowning and "
+        "submersion' (54 combined examples: 48/3,601 TZ, 1/380 ES, 5/5,474 NG - the "
+        "example used earlier in this section as a case folded into the cluster) was "
+        "added on the same basis after a record with a direct drowning confirmation "
+        "(Id10085 'yes') and an explicit negative for every other mechanism, including "
+        "road traffic (Id10079 'no'), was instead predicted 'Road traffic accident' at "
+        "88% confidence - the model's only standalone external-cause class, and therefore "
+        "an available answer regardless of whether the record's own evidence supported "
+        "it. Both additions pair the same protected-causes floor with a confirmation-"
+        "weighted sample weight (Section 2.6): training rows whose label matches one of "
+        "these causes AND whose own direct confirmation question is answered 'yes' are "
+        "weighted 3x in the loss, the same treatment already applied to sickle cell "
+        "disease, malaria, and HIV/AIDS, so that training preferentially penalises "
+        "misclassifying exactly the rows with the clearest supporting evidence, rather "
+        "than treating every row carrying a given label as equally informative.")
+    doc.add_paragraph()
+    para(doc,
         "A second, initially overlooked label-construction issue is addressed here: "
         "records whose physician-assigned cause was itself 'Unknown and ill-defined cause "
         f"of death' ({report['kept_as_indeterminate']} of {report['input_rows']:,} input "
@@ -734,6 +760,48 @@ def build(report, out_path):
         "same logical-consistency reasoning a published VA data-quality indicator "
         "framework already applies to raw interview data [see companion indicator study], "
         "applied here instead to the model's output.")
+    doc.add_paragraph()
+    para(doc,
+        "Following this analysis, the external-cause rule above was found to be "
+        "insufficient on its own for a standalone mechanism-specific class, as distinct "
+        "from the cluster it sits alongside: the general injury/accident gate (Id10077), "
+        "or any of the sixteen mechanism questions, is enough evidence for the "
+        "heterogeneous external-causes cluster, but not specific enough to justify "
+        "committing to one particular standalone mechanism over another. 'Assault' and "
+        "'Road traffic accident' are therefore each additionally required to have their "
+        "own direct confirming question(s) answered 'yes' - violence, firearm injury, "
+        "stabbing, strangulation, or being deliberately harmed by someone else, for "
+        "Assault; a direct 'yes' to the road-traffic-accident question itself, for Road "
+        "traffic accident - not merely the general gate. This is now implemented as a "
+        "named, extensible mapping (class name to its own confirming column(s)) rather "
+        "than a rule hand-written per class, so a future retrain that promotes another "
+        "mechanism (e.g. Accidental drowning and submersion, Section 2.3) to a standalone "
+        "class is covered by adding one dictionary entry. Both motivating cases are given "
+        "in Section 2.3; in each, the record's own evidence pointed at a different, "
+        "specific mechanism than the one predicted, which the general gate alone could "
+        "not catch because some mechanism evidence genuinely was present, just not for "
+        "the predicted class.")
+    doc.add_paragraph()
+    para(doc,
+        "A fourth plausibility rule, independent of the three above, was added for "
+        "maternal/pregnancy-related causes specifically: beyond the sex/age-group "
+        "demographic check, a record is also disqualified from any maternal-only cause "
+        "if the instrument's own direct confirmation question ('please confirm, when she "
+        "died, she was neither pregnant nor had delivered, had an abortion, or "
+        "miscarried within 12 months of when she died - is that right?', Id10310) is "
+        "answered 'yes'. This question is asked only when pregnancy is otherwise "
+        "ambiguous from the rest of the interview; of the eleven genuine maternal-cause "
+        "training rows checked, none has it answered 'yes' - it is either unasked "
+        "(pregnancy already evident) or 'no'. It therefore functions as a near-"
+        "unambiguous disqualifier where it applies, independent of and complementary to "
+        "the age/sex demographic check: a 43-year-old woman is well within reproductive "
+        "age by that check alone, but an explicit 'yes' to Id10310 is direct evidence "
+        "the demographic check cannot see. This was motivated by a record the model "
+        "assigned 'Pregnancy & Childbirth Disorders' at 96% confidence despite the "
+        "respondent's direct confirmation to the contrary; re-scored after the fix, the "
+        "same record's leading class became HIV/AIDS related death, consistent with a "
+        "confirmed positive HIV test and AIDS diagnosis recorded elsewhere in the same "
+        "interview.")
 
     set_heading(doc, "2.8 Single-Record Explainability: Suppressing "
                       "Administrative Features from Contribution Displays", level=2)
@@ -1022,6 +1090,30 @@ def build(report, out_path):
         "We did not find this distinction automatable from the correlation statistic alone, "
         "and resolved it here by individual inspection of the highest-scoring features "
         "rather than a single threshold rule.")
+    doc.add_paragraph()
+    para(doc,
+        "To be explicit about the current state rather than leave it implied by the "
+        "discussion above: no deployment-level prevalence setting of this kind exists in "
+        "the pipeline today, in either direction. Raw administrative-location fields "
+        "(region, zone, woreda, equivalent) are not included as model features at all - "
+        "not by an explicit exclusion rule, but structurally, because feature selection "
+        "runs in 'intersection' mode across the pooled training files specifically to "
+        "prevent dataset-identity leakage (Section 2.5), and a raw location field would "
+        "be close to a perfect proxy for which country's file produced a given row, "
+        "since admin-unit names are disjoint across them. Including it would reintroduce, "
+        "in an unusually severe form, exactly the shortcut-learning risk Section 2.5 "
+        "documents removing. A clinician reviewing one record can, and in practice does, "
+        "bring outside knowledge of local disease patterns to bear that the model "
+        "structurally cannot - confirmed directly: a record with a fever on a nightly "
+        "cycle, night sweats, and jaundice, in a malaria-endemic district, was read by a "
+        "human reviewer as a probable malaria death, while the model's own raw "
+        "probabilities for that record were split across several classes (Malaria among "
+        "them, but not leading) with none clearing the confidence needed to commit to an "
+        "answer. The single-record review panel now surfaces the record's own "
+        "administrative-location fields alongside the model's full ranked candidate "
+        "list specifically so a reviewer can apply that outside knowledge, but this is "
+        "presentation, not a model input, and does not change what the classifier itself "
+        "computed.")
 
     set_heading(doc, "4.4 Limitations", level=2)
     para(doc,
@@ -1050,7 +1142,16 @@ def build(report, out_path):
         f"evaluation drawn from the same pool of source datasets used for training, "
         f"performance on a genuinely new country or deployment not represented in this pool "
         f"remains untested and is, per Section 4.2, exactly the setting in which any "
-        f"residual dataset-identity shortcut would be expected to generalise worst.")
+        f"residual dataset-identity shortcut would be expected to generalise worst. "
+        f"Seventh, and stated plainly because it bears directly on deployment planning: "
+        f"the model has no location feature of any kind (Section 4.3) and nothing in the "
+        f"current architecture adapts automatically as it is extended to new countries, "
+        f"regions, or administrative units. Deploying to a setting not represented in "
+        f"this pooled training data requires retraining - or, at minimum, validating "
+        f"against locally-coded data before trusting it - on records from that specific "
+        f"setting; there is no mechanism by which the model infers a new location's "
+        f"disease prevalence (e.g. 'high malaria, low HIV') on its own. Section 4.7 "
+        f"discusses the two concrete paths available once that need arises.")
 
     set_heading(doc, "4.5 Future Directions", level=2)
     para(doc,
@@ -1096,6 +1197,47 @@ def build(report, out_path):
         "(Section 3.6) is the more consequential open question for this classifier's "
         "real-world abstention behaviour, and is not resolved by adjusting either UI "
         "threshold - see Section 4.5.")
+
+    set_heading(doc, "4.7 Recommendation: Geographic Generalisation and New-Deployment "
+                      "Retraining", level=2)
+    para(doc,
+        "This model carries no awareness of where a record comes from (Section 4.3), by "
+        "design rather than by oversight. The practical consequence for deployment "
+        "planning is direct: extending use to a new country, region, or any setting not "
+        "represented in the pooled training data does not happen automatically, and "
+        "nothing in the current architecture updates itself as new locations are added. "
+        "We see two concrete paths, not mutually exclusive, and recommend against a "
+        "third:")
+    numbered(doc, "Retrain on accumulating locally-coded data. As a new deployment's own "
+        "PCVA-confirmed records accumulate, including them in a future training run "
+        "teaches the model that setting's local symptom-to-cause associations - and "
+        "therefore, indirectly, its local disease prevalence - without any location "
+        "feature at all, through the same mechanism already evident in the per-country "
+        "training files pooled here. This requires no new engineering, only operating "
+        "the existing pipeline (Sections 2.1-2.6) on a recurring schedule as data "
+        "accumulates, and should be treated as the default expectation for any new "
+        "deployment rather than an exception.")
+    numbered(doc, "An explicit, deployment-configured epidemiological prior. Mirroring a "
+        "design InterVA5 already uses, a deployment could set a small number of "
+        "locally-known prevalence indicators (e.g. malaria burden: high/moderate/low) "
+        "as an administrator-entered value, applied as a modest, auditable adjustment to "
+        "the model's output probabilities for the relevant causes, ahead of the OOD and "
+        "plausibility checks in Section 2.7. Unlike option 1, this would let a new "
+        "deployment benefit from locally-known epidemiology immediately, before any "
+        "locally-coded training data exists at all - at the cost of being a deliberate "
+        "human judgement applied per deployment, not something learned from data, and "
+        "therefore only as accurate as whoever sets it. This is not yet implemented and "
+        "would need to be built and validated before use.")
+    para(doc,
+        "We recommend against engineering raw location into a feature that is intended "
+        "to generalise across countries (e.g. joining each record's coordinates against "
+        "an independently-maintained epidemiological reference surface, such as a "
+        "malaria-risk map, rather than using the administrative-unit name itself) as a "
+        "near-term step. It is the most 'automatic' of the three options on paper, but "
+        "it requires sourcing and maintaining an external geographic reference dataset "
+        "per country, a substantially larger undertaking than either option above, and "
+        "is not something to commit to speculatively ahead of a concrete deployment that "
+        "needs it.")
 
     # ── 5. Conclusion ───────────────────────────────────────────────────
     set_heading(doc, "5. Conclusion")
