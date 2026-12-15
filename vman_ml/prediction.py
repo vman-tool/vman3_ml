@@ -964,11 +964,28 @@ class CCVAPredictor:
                 upper            = nan_col.copy()
                 second_prediction = np.full(len(predictions), '', dtype=object)
                 ood_mask         = np.zeros(len(predictions), dtype=bool)
+                entropy_mask     = np.zeros(len(predictions), dtype=bool)
+                confidence_mask  = np.zeros(len(predictions), dtype=bool)
 
             _cb(95, "Decoding predictions and computing OOD flags...")
             final_ood_mask = ood_mask | dk_ood_mask.values
             decoded = self.label_encoder.inverse_transform(predictions)
             decoded[final_ood_mask] = 'out_of_distribution'
+
+            # Which signal(s) actually fired, kept alongside the collapsed
+            # 'out_of_distribution' / 'Undetermined' label so a stored record
+            # can be diagnosed later without re-running the model - plain
+            # entropy/confidence/DK-ratio numbers alone don't say which, if
+            # any, crossed this model version's threshold at prediction time.
+            ood_reason = np.full(len(predictions), '', dtype=object)
+
+            def _tag_reason(mask, name):
+                for i in np.where(mask)[0]:
+                    ood_reason[i] = f"{ood_reason[i]},{name}" if ood_reason[i] else name
+
+            _tag_reason(entropy_mask, 'entropy')
+            _tag_reason(confidence_mask, 'confidence')
+            _tag_reason(dk_ood_mask.values, 'dk_ratio')
 
             # A low-confidence cluster_* prediction gets demoted to the
             # model's genuine "I don't know" class (if this model was
@@ -988,6 +1005,7 @@ class CCVAPredictor:
                     else 'out_of_distribution'
                 )
                 decoded[low_confidence_cluster] = cluster_fallback
+                _tag_reason(low_confidence_cluster, 'cluster_confidence')
 
             valid   = set(self.original_classes) | {'out_of_distribution'}
             decoded[~np.isin(decoded, list(valid))] = 'out_of_distribution'
@@ -999,6 +1017,23 @@ class CCVAPredictor:
             notes = self._generate_notes(scaled, predictions, cleaned_df)
             _cb(100, "Predictions complete.")
 
+            # Snapshot of the thresholds this model version actually used,
+            # repeated per row so a stored record is self-describing even in
+            # isolation - without this, a historical "Undetermined" can't be
+            # explained later since the threshold a given model's artifact
+            # carried is not recorded anywhere else once a newer model
+            # replaces it (see model_registry.json, which tracks accuracy
+            # metrics but not these).
+            n = len(predictions)
+            entropy_thresh_used = np.full(
+                n, self.ood_entropy_threshold if self.ood_entropy_threshold is not None else np.nan
+            )
+            confidence_thresh_used = np.full(
+                n, self.ood_threshold if self.ood_threshold is not None else np.nan
+            )
+            dk_thresh_used = np.full(n, self.dk_threshold)
+            cluster_thresh_used = np.full(n, self.cluster_confidence_threshold)
+
             return pd.DataFrame({
                 'prediction':            decoded,
                 'pred_probability':      np.round(confidence, 4),
@@ -1008,6 +1043,11 @@ class CCVAPredictor:
                 'pred_entropy':          np.round(norm_entropy, 4),
                 'pred_second_prediction': second_prediction,
                 'pred_notes':            notes,
+                'ood_reason':            ood_reason,
+                'ood_entropy_threshold_used':    np.round(entropy_thresh_used, 4),
+                'ood_confidence_threshold_used': np.round(confidence_thresh_used, 4),
+                'dk_threshold_used':              np.round(dk_thresh_used, 4),
+                'cluster_confidence_threshold_used': np.round(cluster_thresh_used, 4),
             }, index=cleaned_df.index)
 
         except Exception as e:
@@ -1024,6 +1064,11 @@ class CCVAPredictor:
                 'pred_entropy':          nan_col,
                 'pred_second_prediction': np.full(len(cleaned_df), '', dtype=object),
                 'pred_notes':            np.full(len(cleaned_df), '', dtype=object),
+                'ood_reason':            np.full(len(cleaned_df), '', dtype=object),
+                'ood_entropy_threshold_used':    nan_col,
+                'ood_confidence_threshold_used': nan_col,
+                'dk_threshold_used':              nan_col,
+                'cluster_confidence_threshold_used': nan_col,
             }, index=cleaned_df.index)
 
     def generate_data_quality_report(self, df):
