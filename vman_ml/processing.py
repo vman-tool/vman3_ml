@@ -501,7 +501,8 @@ class DataPreprocessor:
         return combined_df, versions_used, selected_features
 
     def _prepare_training_data(self, df, target_col='pcva_who_cod', source_path=None, instrument_version=None,
-                               preselected_feature_columns=None):
+                               preselected_feature_columns=None, skip_na_column_drop=False,
+                               fixed_rare_label_mapping=None):
         """Prepare features and optionally target for training/prediction.
 
         Args:
@@ -516,6 +517,34 @@ class DataPreprocessor:
                                          instrument detection and feature selection and
                                          use this list directly.  combine_datasets()
                                          passes the union feature set here.
+            skip_na_column_drop:        When True, skip _dropcols_by_threshold's
+                                         per-cause-group NA-ratio column drop (rows with
+                                         an unmapped/NaN target are still dropped). That
+                                         drop is computed independently from whatever
+                                         dataframe it is given, so calling it separately
+                                         on a held-out dataset can "drop" a different
+                                         column set than training did, purely from the
+                                         held-out set's own smaller per-cause sample
+                                         sizes - not a real feature-availability
+                                         difference. train.py's --lodo-holdout path sets
+                                         this so the held-out set's columns are
+                                         determined only by preselected_feature_columns
+                                         (training's own final column list), matching
+                                         training exactly rather than being re-derived.
+            fixed_rare_label_mapping:   When provided (a dict, training's own
+                                         preprocessor.rare_label_mapping_), apply this
+                                         exact cause->cluster-label mapping to the
+                                         target column instead of calling
+                                         _cluster_rare_causes, which independently
+                                         re-derives which causes are "rare" from
+                                         whatever dataframe it is given - on a small,
+                                         single-country held-out set, nearly every
+                                         cause falls under min_vc, so it would
+                                         relabel almost everything into broad WHO
+                                         buckets training's label space never agreed
+                                         to use for records that *are* well-supported
+                                         pooled across the full training set. Also
+                                         used by train.py's --lodo-holdout path.
 
         Returns:
             (X, y) in training mode; (X, None) in prediction mode.
@@ -587,8 +616,22 @@ class DataPreprocessor:
             )
             self.training_quality_report_ = quality_report
 
-            clean_df, rare_mapping, cluster_report = self._cluster_rare_causes(clean_df, target_col=target_col)
-            self.rare_label_mapping_ = rare_mapping
+            if fixed_rare_label_mapping is not None:
+                clean_df = clean_df.copy()
+                clean_df[target_col] = clean_df[target_col].apply(
+                    lambda v: fixed_rare_label_mapping.get(str(v), v) if pd.notna(v) else v
+                )
+                cluster_report = {
+                    'note': "held-out evaluation: reused training's own rare_label_mapping_ "
+                            "rather than independently reclustering this dataframe's own "
+                            "(much smaller) rare-cause distribution.",
+                    'clustered_label_count': len(fixed_rare_label_mapping),
+                }
+                # self.rare_label_mapping_ intentionally left untouched here - it
+                # still holds training's own mapping, not this call's.
+            else:
+                clean_df, rare_mapping, cluster_report = self._cluster_rare_causes(clean_df, target_col=target_col)
+                self.rare_label_mapping_ = rare_mapping
 
             # _dropcols_by_threshold groups rows by target_col value and drops
             # NaN-target rows entirely (df[target_col].dropna().unique() skips
@@ -599,7 +642,10 @@ class DataPreprocessor:
             # report understated attrition - e.g. 11,754 reported vs 6,851
             # actually used on the 2026 combined TZ/ES/NG training set).
             unmapped_who_cause_rows = int(clean_df[target_col].isna().sum())
-            clean_df = self._dropcols_by_threshold(clean_df, self.na_threshold, target_col=target_col)
+            if skip_na_column_drop:
+                clean_df = clean_df[clean_df[target_col].notna()].copy()
+            else:
+                clean_df = self._dropcols_by_threshold(clean_df, self.na_threshold, target_col=target_col)
 
             quality_report['dropped_unmapped_who_cause'] = unmapped_who_cause_rows
             self.training_audit_report_ = self._build_training_audit_report(

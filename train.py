@@ -60,19 +60,32 @@ Examples:
     parser.add_argument('--taxonomy_file',
                         help='Path to an explicit cause taxonomy JSON file')
     parser.add_argument('-a', '--audit_report', default='reports/training_audit_report.json',
-                        help='Path to save the pre-training audit report')
+                        help='Advanced override for where the pre-training audit report '
+                             'JSON is written. Normally left alone - use --report-version '
+                             'instead, which derives this (and the model file and every '
+                             'other report output) automatically.')
     parser.add_argument('-r', '--report-version',
-                        help='Version tag for this run, e.g. v1.1.0. '
-                             'Saves all report outputs to reports/{version}/. '
-                             'Overrides the --audit_report default when not set explicitly.')
+                        help='Version tag for this run, e.g. v1.3.6. Everything this run '
+                             'produces - training_audit_report.json, cv_results.json, '
+                             'holdout_test_results.json, training_summary.md, the SHAP '
+                             'figures, who_mapping.xlsx (with -e), and the trained model '
+                             'file itself (vman_ccva.pkl / ccva_model*.pkl) - is saved to '
+                             'reports/{version}/, a single self-contained folder. Pass a '
+                             "path containing '/' to nest a --no-narrative-embedding or "
+                             '--lodo-holdout validation run under its base version\'s '
+                             'folder, e.g. "-r v1.3.6/v1.3.6-lodo-es" saves to '
+                             'reports/v1.3.6/v1.3.6-lodo-es/ rather than its own top-level '
+                             'reports/ entry. Omit this and everything goes to reports/ '
+                             'directly.')
     parser.add_argument('-V', '--version', choices=['2016', '2022'],
                         help='Override instrument version (only used for single-input training)')
     parser.add_argument('-t', '--target', default='pcva_who_cod',
                         help='Target column. Default: pcva_who_cod (WHO standardised cause). '
                              'Pass pcva_ucod to use raw cause labels.')
-    parser.add_argument('-e', '--export-mapping', metavar='XLSX',
-                        help='Export a WHO cause-mapping audit workbook before training '
-                             '(e.g. reports/who_mapping.xlsx)')
+    parser.add_argument('-e', '--export-mapping', action='store_true',
+                        help='Also export a WHO cause-mapping audit workbook before '
+                             'training, as who_mapping.xlsx in this run\'s report folder '
+                             '(see --report-version).')
     parser.add_argument('-l', '--label-audit', action='store_true',
                         help='Run cleanlab label quality audit after training and write '
                              'results to --audit-report directory.')
@@ -88,34 +101,79 @@ Examples:
                         help='Disable sample-weight boosting for rows with a direct '
                              'professional-confirmation answer matching their label '
                              '(see DataPreprocessor.DEFAULT_CONFIRMATION_MAP). On by default.')
+    parser.add_argument('--no-narrative-embedding', action='store_true',
+                        help='Narrative ablation: skip narrative-embedding features '
+                             'entirely, producing a structured-features-only model. Run '
+                             'once with this flag and once without it, on the same '
+                             '--input set, with a nested --report-version (e.g. '
+                             '"-r v1.3.6/v1.3.6-no-narrative"), to measure how much of '
+                             'the model\'s performance (and of any dataset-identity '
+                             'leakage) rides on the narrative block. See README '
+                             '"Narrative Ablation".')
+    parser.add_argument('--lodo-holdout', metavar='PATH',
+                        help='Leave-One-Dataset-Out (LODO) mode: PATH must be one of the '
+                             'paths also given to --input. That dataset is excluded from '
+                             'training entirely and evaluated on in full as the hold-out '
+                             'set (replacing the usual random 20%% stratified split) - '
+                             'training uses only the remaining --input dataset(s). Use a '
+                             'nested --report-version for each LODO run (e.g. '
+                             '"-r v1.3.6/v1.3.6-lodo-es") so it lands in its own folder '
+                             'under the base version rather than overwriting another '
+                             'run\'s report directory. See README "Leave-One-Dataset-Out '
+                             '(LODO) Validation".')
 
     args = parser.parse_args()
 
     run_start = time.time()
 
+    # LODO mode trains on --input minus the held-out path, which is then used
+    # as the entire hold-out set below instead of a random split of it.
+    lodo_holdout_path = args.lodo_holdout
+    if lodo_holdout_path:
+        if lodo_holdout_path not in args.input:
+            parser.error(
+                f"--lodo-holdout {lodo_holdout_path!r} must be one of the --input paths: {args.input}"
+            )
+        if len(args.input) < 2:
+            parser.error(
+                "--lodo-holdout requires at least 2 --input datasets "
+                "(one held out, one or more left to train on)"
+            )
+    training_input_paths = [p for p in args.input if p != lodo_holdout_path]
+
     if args.report_version and args.audit_report == 'reports/training_audit_report.json':
         args.audit_report = f'reports/{args.report_version}/training_audit_report.json'
+
+    # Single output folder for everything this run produces (report JSONs,
+    # training_summary.md, SHAP figures, who_mapping.xlsx, and the model
+    # file itself) - computed up front, before data loading, so the
+    # who_mapping.xlsx export below can use it too.
+    audit_report_path = Path(args.audit_report)
+    audit_report_path.parent.mkdir(parents=True, exist_ok=True)
 
     preprocessor = DataPreprocessor(
         verbose=args.verbose,
         min_vc=args.min_vc,
         na_threshold=args.na_threshold,
         taxonomy_path=args.taxonomy_file,
-        instrument_version=args.version if len(args.input) == 1 else None,
+        instrument_version=args.version if len(training_input_paths) == 1 else None,
     )
+    if args.no_narrative_embedding:
+        # Reuses the existing "preprocessor.narrative_embedder is not None"
+        # check below rather than duplicating the embedding logic.
+        preprocessor.narrative_embedder = None
 
     # ------------------------------------------------------------------ #
     # Load and prepare data                                                #
     # ------------------------------------------------------------------ #
-    if len(args.input) > 1:
+    if len(training_input_paths) > 1:
         # Multi-dataset: combine into one aligned DataFrame
-        print(f"Multi-dataset training: {len(args.input)} input files")
-        combined_df, versions_used, union_feature_columns = preprocessor.combine_datasets(args.input)
+        print(f"Multi-dataset training: {len(training_input_paths)} input files"
+              + (f" (LODO holdout: {lodo_holdout_path})" if lodo_holdout_path else ""))
+        combined_df, versions_used, union_feature_columns = preprocessor.combine_datasets(training_input_paths)
 
         if args.export_mapping:
-            mapping_path = Path(args.export_mapping)
-            mapping_path.parent.mkdir(parents=True, exist_ok=True)
-            export_mapping_excel(combined_df, output_path=str(mapping_path))
+            export_mapping_excel(combined_df, output_path=str(audit_report_path.parent / 'who_mapping.xlsx'))
 
         X, y = preprocessor._prepare_training_data(
             combined_df,
@@ -129,18 +187,16 @@ Examples:
 
     else:
         # Single dataset
-        df = preprocessor.load_data(args.input[0])
+        df = preprocessor.load_data(training_input_paths[0])
         df = preprocessor._preprocess_data(df)
 
         if args.export_mapping:
-            mapping_path = Path(args.export_mapping)
-            mapping_path.parent.mkdir(parents=True, exist_ok=True)
-            export_mapping_excel(df, output_path=str(mapping_path))
+            export_mapping_excel(df, output_path=str(audit_report_path.parent / 'who_mapping.xlsx'))
 
         X, y = preprocessor._prepare_training_data(
             df,
             target_col=args.target,
-            source_path=args.input[0],
+            source_path=training_input_paths[0],
             instrument_version=args.version,
         )
         preprocessor.training_instrument_versions_ = [preprocessor.instrument_version]
@@ -171,10 +227,10 @@ Examples:
     # ------------------------------------------------------------------ #
     # Audit report                                                         #
     # ------------------------------------------------------------------ #
-    audit_report_path = Path(args.audit_report)
-    audit_report_path.parent.mkdir(parents=True, exist_ok=True)
     audit_report = {
-        'input_files':                 args.input,
+        'input_files':                 training_input_paths,
+        'lodo_holdout_file':           lodo_holdout_path,
+        'narrative_embedding_enabled': preprocessor.narrative_embedder is not None,
         'target_column':               args.target,
         'instrument_versions':         preprocessor.training_instrument_versions_,
         'union_feature_count':         len(preprocessor.union_feature_columns_ or []),
@@ -201,13 +257,60 @@ Examples:
     )
 
     # ------------------------------------------------------------------ #
-    # Holdout split — 20% stratified, never seen during training          #
+    # Holdout split — 20% stratified, never seen during training — OR, in #
+    # LODO mode, the entire dataset named by --lodo-holdout (never part   #
+    # of training at all), evaluated on in full rather than split 80/20. #
     # ------------------------------------------------------------------ #
     if isinstance(y, pd.DataFrame):
         y = y.squeeze()
     y = np.array(y).ravel()
 
-    if sample_weight is not None:
+    _lodo_holdout_df = None   # kept for stratified-SHAP meta below
+
+    if lodo_holdout_path:
+        print(f"LODO mode: {lodo_holdout_path} held out entirely from training; "
+              "evaluating on all of its rows instead of a random 20% split.", flush=True)
+        _lodo_holdout_df, _, _ = preprocessor.combine_datasets([lodo_holdout_path])
+        X_holdout_raw, y_holdout_raw = preprocessor._prepare_training_data(
+            _lodo_holdout_df,
+            target_col=args.target,
+            # Force the exact post-drop structured feature set training ended
+            # up with (final_training_columns, captured before narrative
+            # embedding was concatenated into X above) - not
+            # union_feature_columns_, which is pre-NA-threshold-drop and
+            # would let skip_na_column_drop=False re-derive a different
+            # column set from the held-out set's own (much smaller, one-
+            # country) per-cause NA profile. self.instrument_version is only
+            # overwritten when this arg is truthy, so passing None here
+            # leaves it at whatever the training load above already set it to.
+            preselected_feature_columns=preprocessor.final_training_columns,
+            skip_na_column_drop=True,
+            # Reuse training's own rare-cause relabeling rather than letting
+            # _cluster_rare_causes recompute it from this held-out set alone
+            # - with one country's ~300-400 records split across 30+ causes,
+            # nearly every cause falls under min_vc, which would relabel
+            # almost all of them into broad WHO buckets that don't match
+            # what the trained model's label space actually is.
+            fixed_rare_label_mapping=preprocessor.rare_label_mapping_,
+        )
+        if isinstance(y_holdout_raw, pd.DataFrame):
+            y_holdout_raw = y_holdout_raw.squeeze()
+        y_holdout_raw = np.array(y_holdout_raw).ravel()
+
+        if preprocessor.narrative_embedder is not None:
+            holdout_emb_df = preprocessor.narrative_embedder.embed_isolated(_lodo_holdout_df)
+            if holdout_emb_df is not None:
+                holdout_emb_aligned = holdout_emb_df.reindex(X_holdout_raw.index).fillna(0.0)
+                X_holdout_raw = pd.concat([X_holdout_raw, holdout_emb_aligned], axis=1)
+
+        X_train_raw, y_train_raw = X, y
+        w_train_raw = sample_weight
+        print(
+            f"LODO split: {len(X_train_raw):,} train (all non-held-out data) / "
+            f"{len(X_holdout_raw):,} test (all of {lodo_holdout_path})",
+            flush=True,
+        )
+    elif sample_weight is not None:
         X_train_raw, X_holdout_raw, y_train_raw, y_holdout_raw, w_train_raw, _w_holdout_raw = _holdout_split(
             X, y, sample_weight, test_size=0.2, stratify=y, random_state=0,
         )
@@ -216,11 +319,12 @@ Examples:
             X, y, test_size=0.2, stratify=y, random_state=0,
         )
         w_train_raw = None
-    print(
-        f"Hold-out split: {len(X_train_raw):,} train / "
-        f"{len(X_holdout_raw):,} test ({100 * len(X_holdout_raw) / len(y):.0f}%)",
-        flush=True,
-    )
+    if not lodo_holdout_path:
+        print(
+            f"Hold-out split: {len(X_train_raw):,} train / "
+            f"{len(X_holdout_raw):,} test ({100 * len(X_holdout_raw) / len(y):.0f}%)",
+            flush=True,
+        )
 
     # ------------------------------------------------------------------ #
     # Train                                                                #
@@ -260,11 +364,17 @@ Examples:
     # Saved now (not right after train()) so the embedded metrics are complete -
     # see ModelTrainer.save_model()'s docstring for what reads this.
     cv_f1_macro = (trainer.comparison_report_.get(trainer.best_model_name_) or {}).get('cv_f1_macro')
+    # Model file lives alongside the rest of this run's report outputs - no
+    # separate "models/" directory. A nested --report-version (e.g.
+    # "v1.3.6/v1.3.6-lodo-es") keeps the leaf name as the metrics' version
+    # tag rather than embedding the full nested path.
+    version_tag = Path(args.report_version).name if args.report_version else preprocessor.instrument_version
     trainer.save_model(
+        path=str(audit_report_path.parent),
         preprocessor=preprocessor,
         version=preprocessor.instrument_version,
         metrics={
-            'version':            args.report_version or preprocessor.instrument_version,
+            'version':            version_tag,
             # Auto-generated, not hand-typed - the admin uploading this model
             # has no basis to describe a run they didn't do (see build_notes).
             'notes':              build_notes(audit_report, trainer.best_model_name_),
@@ -332,9 +442,11 @@ Examples:
     # cause class. meta columns come from _source_df (the pre-quality-    #
     # filter frame — only the multi-dataset path carries pcva_who_major,  #
     # since only combine_datasets() runs WHO-cause mapping before it's    #
-    # captured; single-dataset runs just skip that one axis).             #
+    # captured; single-dataset runs just skip that one axis). In LODO     #
+    # mode X_holdout_raw's index belongs to _lodo_holdout_df, not         #
+    # _source_df (the training-only frame), so pull meta from there.      #
     # ------------------------------------------------------------------ #
-    meta   = _source_df.reindex(X_holdout_raw.index)
+    meta   = (_lodo_holdout_df if lodo_holdout_path else _source_df).reindex(X_holdout_raw.index)
     strata = {}
 
     if {'isadult', 'ischild', 'isneonatal'}.issubset(meta.columns):

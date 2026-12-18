@@ -3,7 +3,19 @@
 VMan ML is the machine-learning module for [VMan3](https://github.com/vman-tool/vman3). It uses an XGBoost classifier to assign a cause of death from WHO Verbal Autopsy (VA) interview data, supporting both the **2016** and **2022** WHO VA instrument versions.
 
 ---
+All edits for the "Apply Recommendations" request are now complete and verified end-to-end (syntax check, full regeneration, and docx text/table extraction all passed).
 
+Summary of what's been applied across the whole request:
+
+A — Civil-registration contradiction: Section 2.5 rewritten with the verified id10023_a/id10023_b/id10069_a breakdown and the imbalance mechanism (58/38/4%); new Section 2.5.1 adds the Cramér's V vs. NMI companion check; Section 2.8 now explicitly ties the SHAP-suppression list to defense-in-depth for union-mode training.
+
+B — Country-specific signal audit: Section 2.4 corrected (narrative presence is actually 99.5–100% in all three datasets, not absent) and now reports the major new finding — narrative content predicts dataset origin at 96.9% CV accuracy vs. 57.9% baseline; new Appendix Table A2 breaks down all 157 dropped columns by cause (133 instrument-version-driven, 15 Nigeria-specific, 9 Eswatini-specific); Section 2.5.1 pairs NMI with Cramér's V, showing a real divergence for id10023.
+
+C — Evaluation under imbalance: new Section 3.5.1 reports the country-stratified hold-out reconstruction (Nigeria/Tanzania/Eswatini accuracy & macro-F1) with honest caveats about model-version and reconstruction fidelity; Section 4.4 (Limitations) gets a new eighth item quantifying the 14.4:1 Nigeria:Eswatini ratio and its dual effect on pooled evaluation vs. intersection-based feature selection.
+
+Two items remain not executed (compute-heavy, need your go-ahead): the narrative ablation (with/without embeddings, ~2 retrains, ~44 min) and the LODO cross-country generalization check (~44–66+ min). Given the new 96.9% narrative-content-leakage finding, the ablation is now fairly strongly motivated.
+
+Also, none of the generate_proposal.py manuscript edits from this session (civil-registration fix or this full "Apply Recommendations" batch) have been committed yet — want me to commit them to vman_ml now, and/or launch the narrative ablation and LODO retrains?
 ## Model Performance (v1.2.0)
 
 | Metric | Value |
@@ -87,20 +99,28 @@ vman_ml/              ← repo root
       train16_tz.csv        ← training data, gitignored (2016 instrument, Tanzania)
       train22_es.csv        ← training data, gitignored (2022 instrument, Eswatini)
       train22_ng.csv        ← training data, gitignored (2022 instrument, Nigeria)
-  models/             ← trained model artifacts (repo root, not packaged)
-    vman_ccva.pkl             ← combined 2016+2022 model (standard name - this
-                                 is the one deployed into VMan3, see below)
-    ccva_model_2016.pkl       ← 2016-instrument-only model
-    ccva_model_2022.pkl       ← 2022-instrument-only model
   reports/
-    v1.2.0/           ← training outputs for model version 1.2.0 (gitignored,
-                         regenerate locally via the Training command below)
+    v1.2.0/           ← EVERYTHING one training run produces, gitignored,
+                         regenerate locally via the Training command below -
+                         one self-contained folder per --report-version,
+                         including the model file itself (no separate
+                         top-level models/ directory)
+      vman_ccva.pkl             ← combined 2016+2022 model (standard name -
+                                    this is the one deployed into VMan3, see
+                                    "Deployment in VMan3" below)
       holdout_test_results.json
       training_audit_report.json
       cv_results.json
-      who_mapping.xlsx
-      training_summary.md      ← human-readable Markdown digest of the three
-                                  JSON files above (tables, not raw JSON)
+      who_mapping.xlsx          ← only with -e/--export-mapping
+      training_summary.md       ← human-readable Markdown digest of the three
+                                   JSON files above (tables, not raw JSON)
+      shap_feature_importance.png, shap_narrative_contribution.png, ...
+    v1.3.6/
+      v1.3.6-lodo-es/   ← a --lodo-holdout or --no-narrative-embedding
+      v1.3.6-no-narrative/  validation run, nested under its base version
+                              via a --report-version containing '/' - each
+                              is itself a complete, self-contained folder
+                              with the same contents as above
 ```
 
 ---
@@ -112,11 +132,11 @@ python3 train.py \
     --input vman_ml/resources/train16_tz.csv vman_ml/resources/train22_es.csv \
             vman_ml/resources/train22_ng.csv \
     --report-version v1.2.0 \
-    --export-mapping reports/v1.2.0/who_mapping.xlsx \
+    --export-mapping \
     --verbose
 ```
 
-This saves all report outputs (`cv_results.json`, `training_audit_report.json`, `holdout_test_results.json`, and — with `--export-mapping` — a `who_mapping.xlsx` audit workbook) to `reports/v1.2.0/`. Omit `--report-version` and they go to `reports/` as before.
+This saves *everything* the run produces — `cv_results.json`, `training_audit_report.json`, `holdout_test_results.json`, `training_summary.md`, the SHAP figures, the `who_mapping.xlsx` audit workbook (with `-e`/`--export-mapping`), and the trained model file itself (`vman_ccva.pkl` / `ccva_model*.pkl`) — to one self-contained folder, `reports/v1.2.0/`. There is no separate `models/` output directory to manage; `--export-mapping` no longer takes a path either, since it always lands in this same folder. Omit `--report-version` and everything goes to `reports/` directly.
 
 A `training_summary.md` is also written alongside them — a single Markdown file with the same information as those three JSON files, as tables: the data-pipeline/drop-reason counts, the model comparison (CV/validation scores per candidate model), validation and hold-out metrics, and a per-cause precision/recall/F1/AUROC table on the hold-out set (worst 15 shown, rest collapsed). Easier to read than the raw JSON when you just want to check how a run went.
 
@@ -140,7 +160,7 @@ python3 train.py \
     --min_vc 50
 ```
 
-The target column can be `pcva_ucod` (raw text) or `pcva_who_cod` (default — WHO standardised cause; requires an ICD or free-text cause column so `map_causelist`/`map_ucod_text_to_who` can populate it). After training, the model is saved to `models/`.
+The target column can be `pcva_ucod` (raw text) or `pcva_who_cod` (default — WHO standardised cause; requires an ICD or free-text cause column so `map_causelist`/`map_ucod_text_to_who` can populate it). After training, the model is saved alongside the rest of this run's output in its `reports/<version>/` folder (see `--report-version` above) — not a separate `models/` directory.
 
 ### Short flags
 
@@ -161,10 +181,49 @@ The example above, written with short flags:
 ```bash
 python3 train.py -i vman_ml/resources/train16_tz.csv vman_ml/resources/train22_es.csv \
                      vman_ml/resources/train22_ng.csv \
-    -r v1.2.0 -e reports/v1.2.0/who_mapping.xlsx -v
+    -r v1.2.0 -e -v
 ```
 
-The remaining options (`--min_vc`, `--na_threshold`, `--taxonomy_file`, `--llm-review`, `--audit-top-n`, `--audit-cv-folds`, `--no-confirmation-weights`) are long-form only — see `train.py --help` for the full list.
+The remaining options (`--min_vc`, `--na_threshold`, `--taxonomy_file`, `--llm-review`, `--audit-top-n`, `--audit-cv-folds`, `--no-confirmation-weights`, `--no-narrative-embedding`, `--lodo-holdout`) are long-form only — see `train.py --help` for the full list.
+
+### A generic run vs. a validation run
+
+The command above — all `--input` datasets combined, narrative embeddings on, a random 80/20 stratified hold-out — is the **generic run**: it is what produces the model actually deployed into VMan3 (see "Deployment in VMan3" below), and what the headline numbers at the top of this README describe.
+
+`--no-narrative-embedding` and `--lodo-holdout` below do not change that generic run; they add two **separate, additional validation runs** you can launch against the same `--input` set to stress-test a specific concern (does the narrative block carry real signal or mostly dataset-identity leakage? does the model generalise to a country left out of training entirely?). Give a validation run a `--report-version` *nested* under the base version it is validating, by including a `/` — e.g. `v1.3.6/v1.3.6-no-narrative` — so it lands in its own folder alongside, not inside, the generic run's own output, and is unambiguous about which base version it is a check against.
+
+#### Narrative Ablation
+
+`--no-narrative-embedding` trains with the narrative-embedding block (Section 2.4 of the manuscript; `vman_ml/narrative.py`) skipped entirely, producing a structured-features-only model. Run it once with the flag and compare against a generic run's hold-out metrics on the same `--input` set:
+
+```bash
+python3 train.py \
+    --input vman_ml/resources/train16_tz.csv vman_ml/resources/train22_es.csv \
+            vman_ml/resources/train22_ng.csv \
+    --no-narrative-embedding \
+    --report-version v1.3.6/v1.3.6-no-narrative \
+    --verbose
+```
+
+This saves to `reports/v1.3.6/v1.3.6-no-narrative/`, alongside the generic `reports/v1.3.6/` run it is validating. A large hold-out accuracy/macro-F1 drop without the narrative block suggests it carries real clinical signal; a small drop (or one concentrated in classes where narrative-embedding content was separately found to predict source dataset rather than cause of death — see the manuscript's Section 2.4) is a flag that some of its apparent contribution is a dataset-identity shortcut rather than something that would generalise to a new deployment.
+
+#### Leave-One-Dataset-Out (LODO) Validation
+
+`--lodo-holdout PATH` excludes one `--input` dataset from training entirely and evaluates on *all* of its rows (not a random 20% slice of it) — the closest proxy this pipeline has for "how would this model do in a country it has never seen," without actually having a fourth country's data available. `PATH` must be one of the paths also given to `--input`; training uses only the remaining dataset(s).
+
+```bash
+# Train on Tanzania + Nigeria, test on all of Eswatini
+python3 train.py \
+    --input vman_ml/resources/train16_tz.csv vman_ml/resources/train22_es.csv \
+            vman_ml/resources/train22_ng.csv \
+    --lodo-holdout vman_ml/resources/train22_es.csv \
+    --report-version v1.3.6/v1.3.6-lodo-es \
+    --verbose
+```
+
+Run it once per country (swap `--lodo-holdout` to each of the three paths in turn, with its own nested `--report-version`, e.g. `v1.3.6/v1.3.6-lodo-ng`, `v1.3.6/v1.3.6-lodo-tz`) to get a full cross-country generalisation picture rather than a single data point. Expect LODO hold-out metrics to run meaningfully below a generic run's pooled figures — that gap is the honest cost of the dataset-identity shortcuts the leakage mitigation (Section 2.5 of the manuscript) is specifically trying to prevent the model from relying on; a LODO run with metrics close to the pooled hold-out's would be the stronger, more reassuring result.
+
+Internally, `--lodo-holdout` reuses the exact feature-selection and preprocessing path a generic run takes, with one adjustment: the held-out dataset's feature columns are forced to match training's own final column list exactly (`_prepare_training_data(..., skip_na_column_drop=True)` in `vman_ml/processing.py`) rather than being independently re-derived from the held-out set's own per-cause missingness. Without that, a held-out country's much smaller per-cause sample sizes trigger `_dropcols_by_threshold`'s NA-ratio column drop differently than training did, producing a silently different — and silently misleading — feature set between the two.
 
 **RandomForest** searches hyperparameters with `HalvingRandomSearchCV` (5-fold CV, 10 initial candidates by default, successive-halving — see [scikit-learn's docs](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.HalvingRandomSearchCV.html)): weaker candidates are eliminated early on a small sample of the training data, and only survivors are refit on progressively larger samples, substantially cheaper than giving every candidate a full 5-fold fit on the whole set.
 
@@ -187,18 +246,19 @@ This deliberately stops at these groupings rather than going per individual caus
 
 ## Standalone Prediction
 
+`--model` accepts either a specific `.pkl` file or a directory (it auto-discovers the right file inside) — point it at a run's `reports/<version>/` folder:
 ```bash
-python3 predict.py --model models/vman_ccva.pkl --input va_test.csv --output results.csv --verbose
+python3 predict.py --model reports/v1.3.6/vman_ccva.pkl --input va_test.csv --output results.csv --verbose
 ```
 
 Relax the Don't-Know (DK) threshold:
 ```bash
-python3 predict.py --model models/ --input va_test.csv --dk-threshold 1.0
+python3 predict.py --model reports/v1.3.6/ --input va_test.csv --dk-threshold 1.0
 ```
 
 Relax both DK and out-of-distribution (OOD) thresholds:
 ```bash
-python3 predict.py --model models/ --input va_test.csv --dk-threshold 1.0 --ood-threshold 0.05
+python3 predict.py --model reports/v1.3.6/ --input va_test.csv --dk-threshold 1.0 --ood-threshold 0.05
 ```
 
 ---
@@ -215,7 +275,7 @@ The **model file (`.pkl`) is NOT distributed through pip** — it is maintained 
 
 ### Model update workflow
 
-1. Retrain: `python3 train.py ...` → new `models/vman_ccva.pkl`
+1. Retrain: `python3 train.py ... --report-version vX.Y.Z` → new `reports/vX.Y.Z/vman_ccva.pkl`
 2. Upload the new `.pkl` via the VMan3 admin panel (Settings → Configurations → VMan ML) — the upload form asks for Version, Notes, Accuracy, F1 macro, F1 weighted, CV F1 macro, Training samples, and Test samples. All of these are collected in one place at the top of `training_summary.md`, under **"Model Upload Info"**, ready to copy into the form (Notes is a short auto-drafted summary — edit it before uploading, it's not meant to be pasted verbatim).
 3. The admin panel archives the old model and updates `model_registry.json` automatically
 4. **Restart the backend (and any Celery workers)** — the backend caches the loaded model in memory per worker process, keyed by file path, and the upload only overwrites the file on disk. A worker that already loaded a model for that path keeps serving the *old* one in memory until it restarts; there's no live-reload.
