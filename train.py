@@ -101,6 +101,19 @@ Examples:
                         help='Disable sample-weight boosting for rows with a direct '
                              'professional-confirmation answer matching their label '
                              '(see DataPreprocessor.DEFAULT_CONFIRMATION_MAP). On by default.')
+    parser.add_argument('--ood-entropy-threshold', type=float, default=0.629,
+                        help="OOD entropy threshold saved into the model artifact. "
+                             "Defaults to 0.629 - a value calibrated against 4,589 real "
+                             "field submissions, not the training pipeline's own "
+                             "97th-percentile-of-validation-split computation (which "
+                             "gave 0.398 for v1.3.5 and produced a 44.5%% real-world OOD "
+                             "rate against a ~3%% design target - see README 'OOD Entropy "
+                             "Threshold'). The validation-split figure is still computed "
+                             "every run and saved alongside it as "
+                             "ood_entropy_threshold_auto_computed, for comparison. Pass "
+                             "-1 to use that auto-computed figure instead (restores the "
+                             "pre-v1.3.6 behaviour) once you have a reason to trust this "
+                             "run's own validation split over the 0.629 baseline.")
     parser.add_argument('--no-narrative-embedding', action='store_true',
                         help='Narrative ablation: skip narrative-embedding features '
                              'entirely, producing a structured-features-only model. Run '
@@ -329,8 +342,20 @@ Examples:
     # ------------------------------------------------------------------ #
     # Train                                                                #
     # ------------------------------------------------------------------ #
-    trainer = ModelTrainer(verbose=args.verbose)
+    # -1 is the escape hatch back to the auto-computed (validation-split)
+    # figure - see --ood-entropy-threshold's help text for why 0.629 is the
+    # real default instead of None/auto here.
+    ood_entropy_override = None if args.ood_entropy_threshold < 0 else args.ood_entropy_threshold
+    trainer = ModelTrainer(verbose=args.verbose, ood_entropy_threshold_override=ood_entropy_override)
     trainer.train(X_train_raw, y_train_raw, sample_weight=w_train_raw)
+    if trainer.ood_entropy_threshold_auto_computed is not None:
+        print(
+            f"OOD entropy threshold: {trainer.ood_entropy_threshold:.4f} in effect "
+            f"({'override' if ood_entropy_override is not None else 'auto-computed'}) | "
+            f"this run's own auto-computed (validation-split) figure: "
+            f"{trainer.ood_entropy_threshold_auto_computed:.4f}",
+            flush=True,
+        )
 
     # Internal val results (used for model selection during training)
     trainer.evaluate(trainer._X_test, trainer._y_test,
@@ -404,6 +429,9 @@ Examples:
     # report.py's "Model Upload Info" section.
     audit_report['n_training_samples']  = int(len(X_train_raw))
     audit_report['n_test_samples']      = int(len(X_holdout_raw))
+    audit_report['ood_entropy_threshold']              = trainer.ood_entropy_threshold
+    audit_report['ood_entropy_threshold_auto_computed'] = trainer.ood_entropy_threshold_auto_computed
+    audit_report['ood_entropy_threshold_overridden']   = ood_entropy_override is not None
     with open(audit_report_path, 'w', encoding='utf-8') as handle:
         json.dump(audit_report, handle, indent=2, ensure_ascii=False)
 

@@ -184,7 +184,7 @@ python3 train.py -i vman_ml/resources/train16_tz.csv vman_ml/resources/train22_e
     -r v1.2.0 -e -v
 ```
 
-The remaining options (`--min_vc`, `--na_threshold`, `--taxonomy_file`, `--llm-review`, `--audit-top-n`, `--audit-cv-folds`, `--no-confirmation-weights`, `--no-narrative-embedding`, `--lodo-holdout`) are long-form only — see `train.py --help` for the full list.
+The remaining options (`--min_vc`, `--na_threshold`, `--taxonomy_file`, `--llm-review`, `--audit-top-n`, `--audit-cv-folds`, `--no-confirmation-weights`, `--no-narrative-embedding`, `--lodo-holdout`, `--ood-entropy-threshold`) are long-form only — see `train.py --help` for the full list.
 
 ### A generic run vs. a validation run
 
@@ -224,6 +224,21 @@ python3 train.py \
 Run it once per country (swap `--lodo-holdout` to each of the three paths in turn, with its own nested `--report-version`, e.g. `v1.3.6/v1.3.6-lodo-ng`, `v1.3.6/v1.3.6-lodo-tz`) to get a full cross-country generalisation picture rather than a single data point. Expect LODO hold-out metrics to run meaningfully below a generic run's pooled figures — that gap is the honest cost of the dataset-identity shortcuts the leakage mitigation (Section 2.5 of the manuscript) is specifically trying to prevent the model from relying on; a LODO run with metrics close to the pooled hold-out's would be the stronger, more reassuring result.
 
 Internally, `--lodo-holdout` reuses the exact feature-selection and preprocessing path a generic run takes, with one adjustment: the held-out dataset's feature columns are forced to match training's own final column list exactly (`_prepare_training_data(..., skip_na_column_drop=True)` in `vman_ml/processing.py`) rather than being independently re-derived from the held-out set's own per-cause missingness. Without that, a held-out country's much smaller per-cause sample sizes trigger `_dropcols_by_threshold`'s NA-ratio column drop differently than training did, producing a silently different — and silently misleading — feature set between the two.
+
+### OOD Entropy Threshold: Default and Manual Override
+
+Every run computes a normalised-Shannon-entropy out-of-distribution threshold from its own internal validation split (the 97th percentile of per-record entropy — see `ModelTrainer.train()` in `vman_ml/training.py`). This is the **primary OOD signal** the saved model ships with, and it has a known, confirmed problem: that validation split comes from quality-filtered training data, which is far cleaner (lower-entropy) than real field submissions. On v1.3.5 this auto-computed basis gave **0.398**, and in production that produced a **44.5% OOD rate on live field data**, against a design target of about 3%. Recalibrating directly against 4,589 real field submissions (not training data) gave **0.629**, which matched the design target.
+
+Because of that confirmed gap, **`train.py` defaults `--ood-entropy-threshold` to 0.629**, not the pipeline's own auto-computed figure:
+
+```bash
+python3 train.py --input ... --report-version v1.3.7   # uses 0.629 unless overridden
+```
+
+- `--ood-entropy-threshold <float>` sets the value saved into the model artifact directly — no more manually patching a saved `.pkl`'s `ood_entropy_threshold` field by hand, which is how 0.629 was first applied to v1.3.5.
+- Pass `--ood-entropy-threshold -1` to fall back to this run's own auto-computed (validation-split) figure instead — the pre-v1.3.6 behaviour, useful if you have a specific reason to trust this run's own split over the 0.629 baseline (e.g. after collecting a fresh, larger field-data recalibration sample).
+- Whichever value is in effect, the run's own auto-computed figure is **always** also computed and saved — as `ood_entropy_threshold_auto_computed` in both `training_audit_report.json` and the model artifact itself — purely so you can see, at a glance, how far apart the two are for *this* retrain. A wide gap is a signal worth another field-data recalibration pass, the same way the original 0.398 → 0.629 gap was found.
+- **0.629 is a starting point informed by one calibration sample against one model version, not a permanently-correct constant.** It is expected to need periodic re-validation against fresh field data as the model, training data, or deployment population changes — the override flag exists specifically so that's a one-line training-time change instead of another manual `.pkl` patch.
 
 **RandomForest** searches hyperparameters with `HalvingRandomSearchCV` (5-fold CV, 10 initial candidates by default, successive-halving — see [scikit-learn's docs](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.HalvingRandomSearchCV.html)): weaker candidates are eliminated early on a small sample of the training data, and only survivors are refit on progressively larger samples, substantially cheaper than giving every candidate a full 5-fold fit on the whole set.
 

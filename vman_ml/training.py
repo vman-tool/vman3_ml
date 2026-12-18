@@ -162,8 +162,11 @@ class _FitProgress:
 
 
 class ModelTrainer:
-    def __init__(self, verbose=False):
+    def __init__(self, verbose=False, ood_entropy_threshold_override=None):
         self.verbose = verbose
+        # See train() for how this interacts with the auto-computed value -
+        # train.py's --ood-entropy-threshold is the CLI entry point for this.
+        self.ood_entropy_threshold_override = ood_entropy_threshold_override
         # XGBoost must be inserted first — RF's loky workers contaminate XGBoost's
         # OpenMP runtime on macOS, causing a SIGSEGV if RF runs before XGBoost.
         self.models = {}
@@ -200,6 +203,7 @@ class ModelTrainer:
         self.original_classes = None
         self.ood_threshold         = None
         self.ood_entropy_threshold = None
+        self.ood_entropy_threshold_auto_computed = None
         self.dk_threshold          = None
         self.best_model        = None
         self.best_model_name_  = None
@@ -421,11 +425,27 @@ class ModelTrainer:
                     # Normalised Shannon entropy ∈ [0, 1]: 0 = certain, 1 = uniform.
                     # Using the 97th percentile means only the 3% most uncertain val
                     # records are flagged as OOD — this signal is robust to distribution
-                    # shift between training and prediction data.
+                    # shift between training and prediction data... in theory. In
+                    # practice this percentile is computed over the *validation*
+                    # split of quality-filtered training data, which is far cleaner/
+                    # lower-entropy than real field submissions - confirmed directly
+                    # on v1.3.5: this auto-computed basis gave 0.398, which produced
+                    # a 44.5% real-world OOD rate against a design target of ~3%.
+                    # Recalibrating against 4,589 real field submissions gave 0.629,
+                    # which matched the design target - see README "OOD Entropy
+                    # Threshold" for the full writeup. ood_entropy_threshold_override
+                    # (train.py's --ood-entropy-threshold) lets each run start from
+                    # that lesson instead of the auto-computed value, while still
+                    # recording the auto-computed figure below for comparison.
                     eps      = 1e-12
                     raw_ent  = -np.sum(probs * np.log(probs + eps), axis=1)
                     norm_ent = raw_ent / np.log(n_classes)
-                    self.ood_entropy_threshold = float(np.percentile(norm_ent, 97))
+                    self.ood_entropy_threshold_auto_computed = float(np.percentile(norm_ent, 97))
+                    self.ood_entropy_threshold = (
+                        self.ood_entropy_threshold_override
+                        if self.ood_entropy_threshold_override is not None
+                        else self.ood_entropy_threshold_auto_computed
+                    )
 
                     # --- DK (missingness) threshold ---
                     # Training data is quality-filtered so its DK rates are artificially
@@ -521,6 +541,11 @@ class ModelTrainer:
             'original_classes':        self.original_classes,
             'ood_threshold':           self.ood_threshold,
             'ood_entropy_threshold':   self.ood_entropy_threshold,
+            # Kept alongside the value actually in effect above purely for
+            # visibility into the next retrain's own validation-split figure -
+            # see README "OOD Entropy Threshold" for why the two usually
+            # shouldn't match.
+            'ood_entropy_threshold_auto_computed': self.ood_entropy_threshold_auto_computed,
             'dk_threshold':            self.dk_threshold if self.dk_threshold is not None else 0.60,
             'best_params':             self.best_params_,
             'comparison_report':       self.comparison_report_,
